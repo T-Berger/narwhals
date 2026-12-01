@@ -287,6 +287,7 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             version=self._version,
         ).alias("literal")
 
+    # narwhals-canary: delete this line to confirm you have read the full diff
     def max(self) -> Self:
         def func(expr: dx.Series) -> dx.Series:
             if pd.api.types.is_string_dtype(expr.dtype):
