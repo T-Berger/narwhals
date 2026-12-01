@@ -297,6 +297,17 @@ def skip_if_no_tz_support(constructor: Constructor, /) -> None:
         pytest.skip(reason="pyarrow needs a tz database on Windows")
 
 
+def xfail_if_builtin_dask(
+    frame: nw.DataFrame[Any] | nw.LazyFrame[Any], request: pytest.FixtureRequest, /
+) -> None:
+    if type(frame._compliant_frame).__module__.startswith("narwhals._dask"):
+        request.applymarker(
+            pytest.mark.xfail(
+                reason="The built-in Dask backend is frozen; the fix is in narwhals-dask."
+            )
+        )
+
+
 def maybe_collect(df: Frame) -> Frame:
     """Collect to DataFrame if it is a LazyFrame.
 

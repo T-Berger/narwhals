@@ -15,6 +15,7 @@ from narwhals_dask._vendored import (
     ExprNamespace,
     evaluate_output_names_and_aliases,
     get_dtype_backend,
+    is_dtype_pyarrow,
     length_changing_hint,
     make_group_by_kwargs,
     not_implemented,
@@ -26,6 +27,7 @@ from narwhals_dask.expr_str import DaskExprStringNamespace
 from narwhals_dask.utils import (
     add_row_index,
     align_series_full_broadcast,
+    is_arrow_backed,
     narwhals_to_native_dtype,
     native_to_narwhals_dtype,
 )
@@ -307,7 +309,18 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             msg = "`cum_sum(reverse=True)` is not supported with Dask backend"
             raise NotImplementedError(msg)
 
-        return self._with_callable(lambda expr: expr.cumsum())
+        def func(expr: dx.Series) -> dx.Series:
+            dtype = expr.dtype
+            # Arrow accumulates in the input width and raises on overflow.
+            if (
+                is_dtype_pyarrow(dtype)
+                and dtype.kind in "iu"
+                and dtype.pyarrow_dtype.bit_width < 64
+            ):
+                expr = expr.astype("int64[pyarrow]")
+            return expr.cumsum()
+
+        return self._with_callable(func)
 
     def cum_count(self, *, reverse: bool) -> Self:
         if reverse:  # pragma: no cover
@@ -638,7 +651,9 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
 
     def cast(self, dtype: IntoDType) -> Self:
         def func(expr: dx.Series) -> dx.Series:
-            native_dtype = narwhals_to_native_dtype(dtype, self._version)
+            native_dtype = narwhals_to_native_dtype(
+                dtype, self._version, use_pyarrow=is_arrow_backed(expr.dtype)
+            )
             return expr.astype(native_dtype)
 
         return self._with_callable(func)
