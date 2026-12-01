@@ -555,6 +555,7 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
         return self._with_callable(func)
 
     def is_in(self, other: Any) -> Self:
+        # narwhals-canary: delete this line to confirm you have read the full diff
         def func(expr: dx.Series) -> dx.Series:
             result = expr.isin(other)
             if getattr(expr.dtype, "na_value", None) is pd.NA:
