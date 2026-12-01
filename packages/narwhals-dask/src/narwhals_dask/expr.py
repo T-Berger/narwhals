@@ -58,6 +58,15 @@ if TYPE_CHECKING:
     from narwhals_dask.namespace import DaskNamespace
 
 
+def floordiv_null_on_zero(dividend: dx.Series, divisor: dx.Series) -> dx.Series:
+    if is_dtype_pyarrow(divisor.dtype):
+        return dividend // divisor.where(divisor != 0)
+    # An Arrow dividend can also have a NumPy-backed scalar divisor.
+    is_nonzero = divisor != 0
+    safe_divisor = divisor.where(is_nonzero, divisor.dtype.type(1))
+    return (dividend // safe_divisor).where(is_nonzero, None)
+
+
 def simple_aggregation(attr: str) -> Any:
     # Translate an aggregation which differs from Dask in name only.
     return lambda self, **kwargs: self._with_callable(
@@ -258,7 +267,7 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             df: DaskLazyFrame, series: dx.Series, other: dx.Series
         ) -> dx.Series:
             series, other = align_series_full_broadcast(df, series, other)
-            return (series.__floordiv__(other)).where(other != 0, None)
+            return floordiv_null_on_zero(series, other)
 
         def func(df: DaskLazyFrame) -> list[dx.Series]:
             other_series = df._evaluate_single_output_expr(other)
@@ -276,7 +285,7 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             df: DaskLazyFrame, series: dx.Series, other: dx.Series
         ) -> dx.Series:
             series, other = align_series_full_broadcast(df, series, other)
-            return (other.__floordiv__(series)).where(series != 0, None)
+            return floordiv_null_on_zero(other, series)
 
         def func(df: DaskLazyFrame) -> list[dx.Series]:
             other_native = df._evaluate_single_output_expr(other)
