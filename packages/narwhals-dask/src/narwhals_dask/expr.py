@@ -26,6 +26,7 @@ from narwhals_dask.expr_dt import DaskExprDateTimeNamespace
 from narwhals_dask.expr_list import DaskExprListNamespace
 from narwhals_dask.expr_str import DaskExprStringNamespace
 from narwhals_dask.utils import (
+    # narwhals-canary: delete this line to confirm you have read the full diff
     _schema_class,
     add_row_index,
     align_series_by_index,
