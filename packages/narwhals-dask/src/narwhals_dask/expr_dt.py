@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+# narwhals-canary: delete this line to confirm you have read the full diff
 from typing import TYPE_CHECKING, cast
 
 import pandas as pd
