@@ -109,8 +109,6 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
     all = simple_aggregation("all")
     any = simple_aggregation("any")
     count = simple_aggregation("count")
-    kurtosis = simple_aggregation("kurtosis")
-    max = simple_aggregation("max")
     mean = simple_aggregation("mean")
     min = simple_aggregation("min")
     skew = simple_aggregation("skew")
@@ -288,6 +286,29 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             alias_output_names=self._alias_output_names,
             version=self._version,
         ).alias("literal")
+
+    def max(self) -> Self:
+        def func(expr: dx.Series) -> dx.Series:
+            if pd.api.types.is_string_dtype(expr.dtype):
+                # A frame reduction keeps the string dtype when a partition is all null.
+                return (
+                    expr.to_frame(name="value")
+                    .max()["value"]
+                    .to_series()
+                    .astype(expr.dtype)
+                )
+            return expr.max().to_series()
+
+        return self._with_callable(func)
+
+    def kurtosis(self) -> Self:
+        def func(expr: dx.Series) -> dx.Series:
+            if is_dtype_pyarrow(expr.dtype) and expr.dtype.kind in "biuf":
+                # pandas 2.x cannot infer kurtosis on Arrow dtypes. Dask propagates nulls.
+                expr = expr.dropna().astype(expr.dtype.pyarrow_dtype.to_pandas_dtype())
+            return expr.kurtosis().to_series()
+
+        return self._with_callable(func)
 
     def median(self) -> Self:
         from narwhals.exceptions import InvalidOperationError
