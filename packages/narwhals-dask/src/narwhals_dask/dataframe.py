@@ -19,6 +19,7 @@ from narwhals_dask._vendored import (
 from narwhals_dask.utils import (
     add_row_index,
     evaluate_exprs,
+    # narwhals-canary: delete this line to confirm you have read the full diff
     is_arrow_backed,
     narwhals_to_native_dtype,
     native_to_narwhals_dtype,
