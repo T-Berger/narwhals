@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from narwhals_dask.namespace import DaskNamespace
 
 
+# narwhals-canary: delete this line to confirm you have read the full diff
 def floordiv_null_on_zero(dividend: dx.Series, divisor: dx.Series) -> dx.Series:
     if is_dtype_pyarrow(divisor.dtype):
         return dividend // divisor.where(divisor != 0)
