@@ -225,6 +225,7 @@ class DaskNamespace(CompliantNamespace[DaskLazyFrame, DaskExpr]):
 
         raise NotImplementedError
 
+    # narwhals-canary: delete this line to confirm you have read the full diff
     def mean_horizontal(self, *exprs: DaskExpr) -> DaskExpr:
         def func(df: DaskLazyFrame) -> list[dx.Series]:
             series = align_series_full_broadcast(
