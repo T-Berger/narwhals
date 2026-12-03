@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import warnings
+from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, Any, cast
 
@@ -303,24 +304,24 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
     def shift(self, n: int) -> Self:
         return self._with_callable(lambda expr: expr.shift(n))
 
+    @staticmethod
+    def _native_cum_sum(native: dx.Series) -> dx.Series:
+        dtype = native.dtype
+        # Arrow accumulates in the input width and raises on overflow.
+        if (
+            is_dtype_pyarrow(dtype)
+            and dtype.kind in "iu"
+            and dtype.pyarrow_dtype.bit_width < 64
+        ):
+            return native.astype("int64[pyarrow]").cumsum()
+        return native.cumsum()
+
     def cum_sum(self, *, reverse: bool) -> Self:
         if reverse:  # pragma: no cover
             # https://github.com/dask/dask/issues/11802
             msg = "`cum_sum(reverse=True)` is not supported with Dask backend"
             raise NotImplementedError(msg)
-
-        def func(expr: dx.Series) -> dx.Series:
-            dtype = expr.dtype
-            # Arrow accumulates in the input width and raises on overflow.
-            if (
-                is_dtype_pyarrow(dtype)
-                and dtype.kind in "iu"
-                and dtype.pyarrow_dtype.bit_width < 64
-            ):
-                expr = expr.astype("int64[pyarrow]")
-            return expr.cumsum()
-
-        return self._with_callable(func)
+        return self._with_callable(self._native_cum_sum)
 
     def cum_count(self, *, reverse: bool) -> Self:
         if reverse:  # pragma: no cover
@@ -649,14 +650,17 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             version=self._version,
         )
 
-    def cast(self, dtype: IntoDType) -> Self:
-        def func(expr: dx.Series) -> dx.Series:
-            native_dtype = narwhals_to_native_dtype(
-                dtype, self._version, use_pyarrow=is_arrow_backed(expr.dtype)
-            )
-            return expr.astype(native_dtype)
+    @staticmethod
+    def _native_cast(native: dx.Series, dtype: IntoDType, version: Version) -> dx.Series:
+        use_pyarrow = is_arrow_backed(native.dtype)
+        return native.astype(
+            narwhals_to_native_dtype(dtype, version, use_pyarrow=use_pyarrow)
+        )
 
-        return self._with_callable(func)
+    def cast(self, dtype: IntoDType) -> Self:
+        return self._with_callable(
+            partial(self._native_cast, dtype=dtype, version=self._version)
+        )
 
     def is_finite(self) -> Self:
         import dask.array as da
