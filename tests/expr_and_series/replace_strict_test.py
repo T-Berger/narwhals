@@ -242,6 +242,7 @@ def test_replace_strict_dask_arrow_casts_only_used_defaults(
         dask_pyarrow_constructor({"a": [1, 1, 2], "b": ["bad", "bad", "7"]})
     )
     if PANDAS_VERSION < PkgVersion("2.1"):
+        # Older pandas can't fill an Arrow integer column from a string column.
         xfail_if_builtin_dask(df, request)
     result = df.select(
         nw.col("a").replace_strict({1: 9}, default=nw.col("b"), return_dtype=nw.Int64)
@@ -291,7 +292,7 @@ def test_dask_replace_strict_with_shuffled_duplicate_index(
     df = nw.from_native(dd.from_pandas(frame, npartitions=2, sort=False))
     xfail_if_builtin_dask(df, request)
     expr = nw.col("a").replace_strict({1: 9}, default=nw.col("a").sum().over("g"))
-    with pytest.raises(ValueError, match="duplicate"):
+    with pytest.raises(ValueError, match="duplicate index labels across Dask partitions"):
         df.select(expr).collect()
 
 
