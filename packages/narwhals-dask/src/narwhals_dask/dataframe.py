@@ -103,7 +103,6 @@ class DaskLazyFrame(
         for _col, ser in self.native.items():  # noqa: PERF102
             yield ser
 
-    # narwhals-canary: delete this line to confirm you have read the full diff
     def _evaluate_single_output_expr(
         self, obj: DaskExpr, *, as_scalar: bool = False, index: dx.Index | None = None
     ) -> dx.Series:
