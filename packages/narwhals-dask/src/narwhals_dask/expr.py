@@ -109,8 +109,6 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
     all = simple_aggregation("all")
     any = simple_aggregation("any")
     count = simple_aggregation("count")
-    kurtosis = simple_aggregation("kurtosis")
-    max = simple_aggregation("max")
     mean = simple_aggregation("mean")
     min = simple_aggregation("min")
     skew = simple_aggregation("skew")
@@ -288,6 +286,30 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             alias_output_names=self._alias_output_names,
             version=self._version,
         ).alias("literal")
+
+    @staticmethod
+    def _native_max(native: dx.Series) -> dx.Series:
+        if pd.api.types.is_string_dtype(native.dtype):
+            # A frame reduction keeps the string dtype when a partition is all null.
+            frame_max = native.to_frame(name="value").max()["value"]
+            return frame_max.to_series().astype(native.dtype)
+        return native.max().to_series()
+
+    def max(self) -> Self:
+        return self._with_callable(self._native_max)
+
+    @staticmethod
+    def _native_kurtosis(native: dx.Series) -> dx.Series:
+        dtype = native.dtype
+        if is_dtype_pyarrow(dtype) and dtype.kind in "biuf":
+            # pandas 2.x can't compute kurtosis on Arrow dtypes, so use the NumPy dtype.
+            # Nulls are dropped first because Dask's kurtosis doesn't skip them.
+            numpy_dtype = dtype.pyarrow_dtype.to_pandas_dtype()
+            return native.dropna().astype(numpy_dtype).kurtosis().to_series()
+        return native.kurtosis().to_series()
+
+    def kurtosis(self) -> Self:
+        return self._with_callable(self._native_kurtosis)
 
     def median(self) -> Self:
         from narwhals.exceptions import InvalidOperationError
