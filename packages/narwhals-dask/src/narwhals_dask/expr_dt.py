@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from functools import partial
+from typing import TYPE_CHECKING, cast
+
+import pandas as pd
 
 from narwhals.compliant import DateTimeNamespace
+from narwhals.utils import parse_version
 from narwhals_dask._vendored import (
     ALIAS_DICT,
     MS_PER_SECOND,
@@ -12,6 +16,7 @@ from narwhals_dask._vendored import (
     Interval,
     calculate_timestamp_date,
     calculate_timestamp_datetime,
+    is_dtype_pyarrow,
 )
 from narwhals_dask.utils import native_to_narwhals_dtype
 
@@ -20,6 +25,43 @@ if TYPE_CHECKING:
 
     from narwhals.typing import TimeUnit
     from narwhals_dask.expr import DaskExpr
+
+
+def _arrow_microsecond_partition(part: pd.Series) -> pd.Series:
+    import pyarrow.compute as pc
+
+    arr = cast("pd.arrays.ArrowExtensionArray", part.array).__arrow_array__()
+    values = pc.add(pc.multiply(pc.millisecond(arr), 1000), pc.microsecond(arr))
+    return pd.Series(
+        pd.arrays.ArrowExtensionArray(values), index=part.index, name=part.name
+    )
+
+
+def _microsecond(expr: dx.Series) -> dx.Series:
+    if is_dtype_pyarrow(expr.dtype) and parse_version(pd) < (3,):
+        # pandas-dev/pandas#59154: Arrow's microsecond field omits the milliseconds.
+        return expr.map_partitions(
+            _arrow_microsecond_partition, meta=(expr.name, "int64[pyarrow]")
+        )
+    return expr.dt.microsecond
+
+
+def _millisecond(expr: dx.Series) -> dx.Series:
+    return _microsecond(expr).floordiv(1000)
+
+
+def _nanosecond(expr: dx.Series) -> dx.Series:
+    return _microsecond(expr).mul(1000) + expr.dt.nanosecond
+
+
+def _to_string(expr: dx.Series, format_: str) -> dx.Series:
+    if is_dtype_pyarrow(expr.dtype) and parse_version(pd) < (3, 2):
+        # PyArrow interprets `'%S'` as "seconds, plus fractional seconds"
+        # and doesn't support `%f`, until pandas 3.2 (pandas-dev/pandas#55001)
+        fmt = format_.replace("%S.%f", "%S").replace("%S%.f", "%S")
+    else:
+        fmt = format_.replace("%.f", ".%f")
+    return expr.dt.strftime(fmt)
 
 
 class DaskExprDateTimeNamespace(ExprNamespace["DaskExpr"], DateTimeNamespace["DaskExpr"]):
@@ -45,15 +87,13 @@ class DaskExprDateTimeNamespace(ExprNamespace["DaskExpr"], DateTimeNamespace["Da
         return self.compliant._with_callable(lambda expr: expr.dt.second)
 
     def millisecond(self) -> DaskExpr:
-        return self.compliant._with_callable(lambda expr: expr.dt.microsecond // 1000)
+        return self.compliant._with_callable(_millisecond)
 
     def microsecond(self) -> DaskExpr:
-        return self.compliant._with_callable(lambda expr: expr.dt.microsecond)
+        return self.compliant._with_callable(_microsecond)
 
     def nanosecond(self) -> DaskExpr:
-        return self.compliant._with_callable(
-            lambda expr: expr.dt.microsecond * 1000 + expr.dt.nanosecond
-        )
+        return self.compliant._with_callable(_nanosecond)
 
     def ordinal_day(self) -> DaskExpr:
         return self.compliant._with_callable(lambda expr: expr.dt.day_of_year)
@@ -64,9 +104,7 @@ class DaskExprDateTimeNamespace(ExprNamespace["DaskExpr"], DateTimeNamespace["Da
         )
 
     def to_string(self, format: str) -> DaskExpr:
-        return self.compliant._with_callable(
-            lambda expr: expr.dt.strftime(format.replace("%.f", ".%f"))
-        )
+        return self.compliant._with_callable(partial(_to_string, format_=format))
 
     def replace_time_zone(self, time_zone: str | None) -> DaskExpr:
         return self.compliant._with_callable(
