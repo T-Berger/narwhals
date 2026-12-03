@@ -26,7 +26,9 @@ from narwhals_dask.expr_dt import DaskExprDateTimeNamespace
 from narwhals_dask.expr_list import DaskExprListNamespace
 from narwhals_dask.expr_str import DaskExprStringNamespace
 from narwhals_dask.utils import (
+    _schema_class,
     add_row_index,
+    align_series_by_index,
     align_series_full_broadcast,
     is_arrow_backed,
     narwhals_to_native_dtype,
@@ -76,6 +78,56 @@ def floordiv_null_on_zero(dividend: dx.Series, divisor: dx.Series) -> dx.Series:
     is_nonzero = divisor != 0
     safe_divisor = divisor.where(is_nonzero, divisor.dtype.type(1))
     return (dividend // safe_divisor).where(is_nonzero, None)
+
+
+def _arrow_replacement_dtype(
+    new: Sequence[Any], default: DaskExpr, fallback_dtype: Any
+) -> Any:
+    import pyarrow as pa
+
+    replacements = pd.Series(dtype=pd.ArrowDtype(pa.array(new).type))
+    if default._metadata.is_literal and pd.api.types.is_string_dtype(fallback_dtype):
+        # Dask gives an untyped None literal the same dtype as a string.
+        node = next(default._metadata.op_nodes_reversed())
+        if node.name == "lit" and node.kwargs["dtype"] is None:
+            fallback_dtype = pd.ArrowDtype(pa.scalar(node.kwargs["value"]).type)
+    if fallback_dtype == "null[pyarrow]":
+        return replacements.dtype
+    fallback = pd.Series(dtype=fallback_dtype)
+    if get_dtype_backend(fallback_dtype) == "numpy_nullable":
+        fallback = fallback.convert_dtypes(dtype_backend="pyarrow")
+    if replacements.dtype == "null[pyarrow]" and fallback.dtype.kind in "biuf":
+        return pd.ArrowDtype(pa.array(fallback).type)
+    dtype = pd.concat([replacements, fallback]).dtype
+    if not pd.api.types.is_object_dtype(dtype):
+        return dtype
+    if any(
+        pd.api.types.is_string_dtype(dt) for dt in (replacements.dtype, fallback_dtype)
+    ):
+        return pd.ArrowDtype(pa.string())
+    msg = "Cannot infer a common Arrow dtype. Set `return_dtype` explicitly."
+    raise InvalidOperationError(msg)
+
+
+def _replace_partition(
+    frame: pd.DataFrame,
+    *,
+    lookup: pd.Series,
+    old: list[Any],
+    dtype: Any,
+    value_dtype: Any,
+) -> pd.Series:
+    part, fallback = frame["value"], frame["fallback"]
+    # Reindex directly: pandas 2 can round nullable integers in Series.map.
+    result = lookup.reindex(part.array).set_axis(part.index)
+    if dtype == "category":
+        # Infer categories from both the replacements and the used defaults.
+        values = result.astype(object).where(part.isin(old), fallback)
+        return values.astype(dtype)
+    if dtype != "null[pyarrow]":
+        unmatched = ~part.isin(old)
+        result.loc[unmatched] = fallback.loc[unmatched].astype(value_dtype)
+    return result
 
 
 def simple_aggregation(attr: str) -> Any:
@@ -787,6 +839,100 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
 
         return self._with_callable(func)
 
+    def _replace_strict_arrow(
+        self,
+        df: DaskLazyFrame,
+        series: dx.Series,
+        default_series: dx.Series,
+        *,
+        default: DaskExpr,
+        old: list[Any],
+        new: Sequence[Any],
+        return_dtype: IntoDType | None,
+        scalar_only: bool,
+    ) -> dx.Series:
+        if return_dtype is not None:
+            dtype = _schema_class(self._version)({"": return_dtype}).to_pandas("pyarrow")[
+                ""
+            ]
+        else:
+            dtype = _arrow_replacement_dtype(new, default, default_series.dtype)
+        mapping = dict(zip(old, new, strict=False))
+        keys = pd.Index([pd.NA if key is None else key for key in mapping], dtype=object)
+        # pandas 2.0 needs StringDtype to cast numeric values to Arrow strings.
+        value_dtype = (
+            pd.StringDtype(storage="pyarrow")
+            if pd.api.types.is_string_dtype(dtype)
+            else dtype
+        )
+        lookup: pd.Series = pd.Series(
+            pd.array(list(mapping.values()), dtype=value_dtype),
+            index=keys,
+            dtype=dtype,
+            name=series.name,
+        )
+        aligned = align_series_by_index(
+            df, scalar_only=scalar_only, value=series, fallback=default_series
+        )
+        replace_partition = partial(
+            _replace_partition,
+            lookup=lookup,
+            old=old,
+            dtype=dtype,
+            value_dtype=value_dtype,
+        )
+        return aligned.map_partitions(replace_partition, meta=(series.name, dtype))
+
+    def _replace_strict_numpy(
+        self,
+        series: dx.Series,
+        default_series: dx.Series,
+        *,
+        old: list[Any],
+        new: Sequence[Any],
+        return_dtype: IntoDType | None,
+    ) -> dx.Series:
+        mapping = dict(zip(old, new, strict=False))
+        result = series.replace(mapping).where(series.isin(old), default_series)
+        if return_dtype is None:
+            return result
+        return result.astype(narwhals_to_native_dtype(return_dtype, self._version))
+
+    def _evaluate_replace_strict(
+        self,
+        df: DaskLazyFrame,
+        *,
+        default: DaskExpr,
+        old: list[Any],
+        new: Sequence[Any],
+        return_dtype: IntoDType | None,
+    ) -> list[dx.Series]:
+        (default_series,) = align_series_full_broadcast(
+            df, df._evaluate_single_output_expr(default)
+        )
+        scalar_only = self._metadata.is_scalar_like and default._metadata.is_scalar_like
+        results: list[dx.Series] = []
+        for series in self(df):
+            if is_dtype_pyarrow(series.dtype) or (
+                scalar_only and is_dtype_pyarrow(default_series.dtype)
+            ):
+                result = self._replace_strict_arrow(
+                    df,
+                    series,
+                    default_series,
+                    default=default,
+                    old=old,
+                    new=new,
+                    return_dtype=return_dtype,
+                    scalar_only=scalar_only,
+                )
+            else:
+                result = self._replace_strict_numpy(
+                    series, default_series, old=old, new=new, return_dtype=return_dtype
+                )
+            results.append(result)
+        return results
+
     def replace_strict(
         self,
         default: DaskExpr | NoDefault,
@@ -799,24 +945,14 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             msg = "`replace_strict` requires an explicit value for `default` for dask backend."
             raise ValueError(msg)
 
-        mapping = dict(zip(old, new, strict=False))
-        old_ = list(old)
-
-        def func(df: DaskLazyFrame) -> list[dx.Series]:
-            default_series = df._evaluate_single_output_expr(default)
-            results = [
-                series.replace(mapping).where(series.isin(old_), default_series)
-                for series in self(df)
-            ]
-
-            if return_dtype:
-                native_dtype = narwhals_to_native_dtype(return_dtype, self._version)
-                return [res.astype(native_dtype) for res in results]
-
-            return results
-
         return self.__class__(
-            func,
+            partial(
+                self._evaluate_replace_strict,
+                default=default,
+                old=list(old),
+                new=new,
+                return_dtype=return_dtype,
+            ),
             evaluate_output_names=self._evaluate_output_names,
             alias_output_names=self._alias_output_names,
             version=self._version,
