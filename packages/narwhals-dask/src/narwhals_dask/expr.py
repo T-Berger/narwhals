@@ -288,28 +288,29 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
         ).alias("literal")
 
     # narwhals-canary: delete this line to confirm you have read the full diff
-    def max(self) -> Self:
-        def func(expr: dx.Series) -> dx.Series:
-            if pd.api.types.is_string_dtype(expr.dtype):
-                # A frame reduction keeps the string dtype when a partition is all null.
-                return (
-                    expr.to_frame(name="value")
-                    .max()["value"]
-                    .to_series()
-                    .astype(expr.dtype)
-                )
-            return expr.max().to_series()
+    @staticmethod
+    def _native_max(native: dx.Series) -> dx.Series:
+        if pd.api.types.is_string_dtype(native.dtype):
+            # A frame reduction keeps the string dtype when a partition is all null.
+            frame_max = native.to_frame(name="value").max()["value"]
+            return frame_max.to_series().astype(native.dtype)
+        return native.max().to_series()
 
-        return self._with_callable(func)
+    def max(self) -> Self:
+        return self._with_callable(self._native_max)
+
+    @staticmethod
+    def _native_kurtosis(native: dx.Series) -> dx.Series:
+        dtype = native.dtype
+        if is_dtype_pyarrow(dtype) and dtype.kind in "biuf":
+            # pandas 2.x can't compute kurtosis on Arrow dtypes, so use the NumPy dtype.
+            # Nulls are dropped first because Dask's kurtosis doesn't skip them.
+            numpy_dtype = dtype.pyarrow_dtype.to_pandas_dtype()
+            return native.dropna().astype(numpy_dtype).kurtosis().to_series()
+        return native.kurtosis().to_series()
 
     def kurtosis(self) -> Self:
-        def func(expr: dx.Series) -> dx.Series:
-            if is_dtype_pyarrow(expr.dtype) and expr.dtype.kind in "biuf":
-                # pandas 2.x cannot infer kurtosis on Arrow dtypes. Dask propagates nulls.
-                expr = expr.dropna().astype(expr.dtype.pyarrow_dtype.to_pandas_dtype())
-            return expr.kurtosis().to_series()
-
-        return self._with_callable(func)
+        return self._with_callable(self._native_kurtosis)
 
     def median(self) -> Self:
         from narwhals.exceptions import InvalidOperationError
