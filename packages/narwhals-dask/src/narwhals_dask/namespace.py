@@ -4,7 +4,7 @@ import operator
 from datetime import date, datetime
 from functools import partial, reduce
 from math import isnan
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import dask.dataframe as dd
 import pandas as pd
@@ -23,6 +23,7 @@ from narwhals_dask.dataframe import DaskLazyFrame
 from narwhals_dask.expr import DaskExpr
 from narwhals_dask.selectors import DaskSelectorNamespace
 from narwhals_dask.utils import (
+    align_series_by_index,
     align_series_full_broadcast,
     is_arrow_backed,
     narwhals_to_native_dtype,
@@ -224,18 +225,26 @@ class DaskNamespace(CompliantNamespace[DaskLazyFrame, DaskExpr]):
 
         raise NotImplementedError
 
-    def mean_horizontal(self, *exprs: DaskExpr) -> DaskExpr:
-        def func(df: DaskLazyFrame) -> list[dx.Series]:
-            expr_results = [s for _expr in exprs for s in _expr(df)]
-            aligned = align_series_full_broadcast(df, *expr_results)
-            series = (s.fillna(0) for s in aligned)
-            non_na = (1 - s.isna() for s in aligned)
-            num = reduce(lambda x, y: x + y, series)  # pyright: ignore[reportOperatorIssue]
-            den = reduce(lambda x, y: x + y, non_na)  # pyright: ignore[reportOperatorIssue]
-            return [cast("dx.Series", num / den)]  # pyright: ignore[reportOperatorIssue]
+    @staticmethod
+    def _evaluate_mean_horizontal(
+        df: DaskLazyFrame, exprs: tuple[DaskExpr, ...]
+    ) -> list[dx.Series]:
+        aligned = align_series_full_broadcast(
+            df, *(s for _expr in exprs for s in _expr(df))
+        )
+        if not aligned:
+            msg = "mean_horizontal requires at least one input column"
+            raise ValueError(msg)
+        columns = align_series_by_index(
+            df,
+            scalar_only=all(expr._metadata.is_scalar_like for expr in exprs),
+            **{str(i): s for i, s in enumerate(aligned)},
+        )
+        return [columns.mean(axis=1)]
 
+    def mean_horizontal(self, *exprs: DaskExpr) -> DaskExpr:
         return self._expr(
-            call=func,
+            call=partial(self._evaluate_mean_horizontal, exprs=exprs),
             evaluate_output_names=combine_evaluate_output_names(*exprs),
             alias_output_names=combine_alias_output_names(*exprs),
             version=self._version,
