@@ -50,6 +50,24 @@ def test_arithmetic_expr(
     assert_equal_data(result, {"a": expected})
 
 
+def test_add_typed_literal_after_over(arrow_constructor: Constructor) -> None:
+    df = nw.from_native(arrow_constructor({"a": [1, 2, 3, 4], "g": ["x", "y"] * 2}))
+    result = df.with_columns(b=nw.col("a").sum().over("g") + nw.lit(2, dtype=nw.Int64))
+    assert result.collect_schema()["b"] == nw.Int64
+    assert_equal_data(
+        result.sort("a").select("a", "b"), {"a": [1, 2, 3, 4], "b": [6, 8, 6, 8]}
+    )
+
+
+def test_floordiv_typed_literal(arrow_constructor: Constructor) -> None:
+    df = nw.from_native(arrow_constructor({"a": [7, 8, None]}))
+    result = df.select(
+        left=nw.col("a") // nw.lit(2, nw.Int64), right=nw.lit(20, nw.Int64) // nw.col("a")
+    )
+    assert result.collect_schema() == {"left": nw.Int64, "right": nw.Int64}
+    assert_equal_data(result, {"left": [3, 4, None], "right": [2, 2, None]})
+
+
 @pytest.mark.parametrize(
     ("attr", "rhs", "expected"),
     [

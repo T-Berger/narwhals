@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 import dask.dataframe as dd
@@ -19,6 +20,15 @@ class DaskExprStringNamespace(ExprNamespace["DaskExpr"], StringNamespace["DaskEx
             lambda expr: cast("dx.Series", dd.to_numeric(expr.str.len()))
         )
 
+    @staticmethod
+    def _native_replace(
+        native: dx.Series, value: dx.Series, pattern: str, *, literal: bool, n: int
+    ) -> dx.Series:
+        # OK to call `compute` here as `value` is just a literal expression.
+        return native.str.replace(  # pyright: ignore[reportAttributeAccessIssue]
+            pattern, value.compute(), regex=not literal, n=n
+        )
+
     def replace(
         self, value: DaskExpr, pattern: str, *, literal: bool, n: int
     ) -> DaskExpr:
@@ -28,13 +38,11 @@ class DaskExprStringNamespace(ExprNamespace["DaskExpr"], StringNamespace["DaskEx
             msg = "dask backed `Expr.str.replace` only supports str replacement values"
             raise TypeError(msg)
 
-        def _replace(expr: dx.Series, value: dx.Series) -> dx.Series:
-            # OK to call `compute` here as `value` is just a literal expression.
-            return expr.str.replace(  # pyright: ignore[reportAttributeAccessIssue]
-                pattern, value.compute(), regex=not literal, n=n
-            )
-
-        return self.compliant._with_callable(_replace, expression_args={"value": value})
+        return self.compliant._with_callable(
+            partial(self._native_replace, pattern=pattern, literal=literal, n=n),
+            expression_args={"value": value},
+            scalar_args=True,
+        )
 
     def replace_all(self, value: DaskExpr, pattern: str, *, literal: bool) -> DaskExpr:
         return self.replace(value, pattern, literal=literal, n=-1)
@@ -48,45 +56,49 @@ class DaskExprStringNamespace(ExprNamespace["DaskExpr"], StringNamespace["DaskEx
     def strip_chars_end(self, characters: str) -> DaskExpr:
         return self.compliant._with_callable(lambda expr: expr.str.rstrip(characters))
 
+    @staticmethod
+    def _native_starts_with(native: dx.Series, prefix: dx.Series) -> dx.Series:
+        # OK to call `compute` here as `prefix` is just a literal expression.
+        return native.str.startswith(prefix.compute())  # pyright: ignore[reportAttributeAccessIssue]
+
     def starts_with(self, prefix: DaskExpr) -> DaskExpr:
         if not prefix._metadata.is_literal:
             msg = "dask backed `Expr.str.starts_with` only supports str prefix values"
             raise TypeError(msg)
-
-        def _starts_with(expr: dx.Series, prefix: dx.Series) -> dx.Series:
-            # OK to call `compute` here as `value` is just a literal expression.
-            return expr.str.startswith(prefix.compute())  # pyright: ignore[reportAttributeAccessIssue]
-
         return self.compliant._with_callable(
-            _starts_with, expression_args={"prefix": prefix}
+            self._native_starts_with, expression_args={"prefix": prefix}, scalar_args=True
         )
+
+    @staticmethod
+    def _native_ends_with(native: dx.Series, suffix: dx.Series) -> dx.Series:
+        # OK to call `compute` here as `suffix` is just a literal expression.
+        return native.str.endswith(suffix.compute())  # pyright: ignore[reportAttributeAccessIssue]
 
     def ends_with(self, suffix: DaskExpr) -> DaskExpr:
         if not suffix._metadata.is_literal:
             msg = "dask backed `Expr.str.ends_with` only supports str suffix values"
             raise TypeError(msg)
-
-        def _ends_with(expr: dx.Series, suffix: dx.Series) -> dx.Series:
-            # OK to call `compute` here as `value` is just a literal expression.
-            return expr.str.endswith(suffix.compute())  # pyright: ignore[reportAttributeAccessIssue]
-
         return self.compliant._with_callable(
-            _ends_with, expression_args={"suffix": suffix}
+            self._native_ends_with, expression_args={"suffix": suffix}, scalar_args=True
+        )
+
+    @staticmethod
+    def _native_contains(
+        native: dx.Series, pattern: dx.Series, *, literal: bool
+    ) -> dx.Series:
+        # OK to call `compute` here as `pattern` is just a literal expression.
+        return native.str.contains(  # pyright: ignore[reportAttributeAccessIssue]
+            pat=pattern.compute(), regex=not literal
         )
 
     def contains(self, pattern: DaskExpr, *, literal: bool) -> DaskExpr:
         if not pattern._metadata.is_literal:
             msg = "dask backed `Expr.str.contains` only supports str replacement values"
             raise TypeError(msg)
-
-        def _contains(expr: dx.Series, pattern: dx.Series) -> dx.Series:
-            # OK to call `compute` here as `pattern` is just a literal expression.
-            return expr.str.contains(  # pyright: ignore[reportAttributeAccessIssue]
-                pat=pattern.compute(), regex=not literal
-            )
-
         return self.compliant._with_callable(
-            _contains, expression_args={"pattern": pattern}
+            partial(self._native_contains, literal=literal),
+            expression_args={"pattern": pattern},
+            scalar_args=True,
         )
 
     def slice(self, offset: int, length: int | None) -> DaskExpr:

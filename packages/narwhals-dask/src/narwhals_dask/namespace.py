@@ -3,6 +3,7 @@ from __future__ import annotations
 import operator
 from datetime import date, datetime
 from functools import partial, reduce
+from math import isnan
 from typing import TYPE_CHECKING, Any, cast
 
 import dask.dataframe as dd
@@ -23,6 +24,7 @@ from narwhals_dask.expr import DaskExpr
 from narwhals_dask.selectors import DaskSelectorNamespace
 from narwhals_dask.utils import (
     align_series_full_broadcast,
+    is_arrow_backed,
     narwhals_to_native_dtype,
     native_to_narwhals_dtype,
     validate_comparand,
@@ -83,6 +85,41 @@ class DaskNamespace(CompliantNamespace[DaskLazyFrame, DaskExpr]):
             dd.read_parquet(ensure_path_source(source), **kwds), context=self
         )
 
+    def _evaluate_lit(
+        self, df: DaskLazyFrame, value: NonNestedLiteral, dtype: IntoDType | None
+    ) -> list[dx.Series]:
+        data: list[Any] = [value]
+        native_dtype = None
+        use_pyarrow = False
+        if dtype is not None:
+            use_pyarrow = any(map(is_arrow_backed, df.native.dtypes))
+            native_dtype = narwhals_to_native_dtype(
+                dtype, self._version, use_pyarrow=use_pyarrow
+            )
+            if use_pyarrow and isinstance(value, float) and isnan(value):
+                import pyarrow as pa
+
+                # pandas otherwise converts a floating NaN to an Arrow null.
+                data = [pa.scalar(value)]
+        elif isinstance(value, date) and not isinstance(
+            value, datetime
+        ):  # pragma: no cover
+            # Dask auto-infers this as object type, which causes issues down the line.
+            # This shows up in TPC-H q8.
+            native_dtype = "date32[pyarrow]"
+        native_pd_series = pd.Series(data, dtype=native_dtype, name="literal", index=[0])
+        dask_series = dd.from_pandas(native_pd_series, npartitions=1)
+        if use_pyarrow:
+            # A Dask scalar would drop the Arrow dtype, so mimic a one-row reduction.
+            # Its int64 index matters: Dask samples a RangeIndex differently, and the
+            # misaligned samples would turn the meta of an int64 reduction into float64.
+            return [dask_series.clear_divisions()]
+        return [dask_series[0].to_series()]
+
+    @staticmethod
+    def _literal_output_names(_df: DaskLazyFrame) -> list[str]:
+        return ["literal"]
+
     def lit(self, value: NonNestedLiteral, dtype: IntoDType | None) -> DaskExpr:
         if isinstance(value, (list, tuple, dict)):
             msg = f"Nested structures are not supported for Dask backend, found {type(value).__name__}"
@@ -93,26 +130,9 @@ class DaskNamespace(CompliantNamespace[DaskLazyFrame, DaskExpr]):
             msg = "`List` literals are not supported for Dask backend."
             raise NotImplementedError(msg)
 
-        def func(df: DaskLazyFrame) -> list[dx.Series]:
-            if dtype is not None:
-                native_dtype = narwhals_to_native_dtype(dtype, self._version)
-                native_pd_series = pd.Series([value], dtype=native_dtype, name="literal")
-            elif isinstance(value, date) and not isinstance(
-                value, datetime
-            ):  # pragma: no cover
-                # Dask auto-infers this as object type, which causes issues down the line.
-                # This shows up in TPC-H q8.
-                native_dtype = "date32[pyarrow]"
-                native_pd_series = pd.Series([value], dtype=native_dtype, name="literal")
-            else:
-                native_pd_series = pd.Series([value], name="literal")
-            npartitions = df._native_frame.npartitions
-            dask_series = dd.from_pandas(native_pd_series, npartitions=npartitions)
-            return [dask_series[0].to_series()]
-
         return self._expr(
-            func,
-            evaluate_output_names=lambda _df: ["literal"],
+            partial(self._evaluate_lit, value=value, dtype=dtype),
+            evaluate_output_names=self._literal_output_names,
             alias_output_names=None,
             version=self._version,
         )

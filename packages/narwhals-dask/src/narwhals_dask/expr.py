@@ -58,6 +58,17 @@ if TYPE_CHECKING:
     from narwhals_dask.namespace import DaskNamespace
 
 
+def _broadcast_arrow_literal(
+    index: pd.Index, value: Any, dtype: pd.ArrowDtype
+) -> pd.Series:
+    if isinstance(value, float):
+        import pyarrow as pa
+
+        # A native Arrow scalar keeps a valid floating NaN distinct from null.
+        value = pa.scalar(value, type=dtype.pyarrow_dtype)
+    return pd.Series(value, index=index, dtype=dtype)
+
+
 def floordiv_null_on_zero(dividend: dx.Series, divisor: dx.Series) -> dx.Series:
     if is_dtype_pyarrow(divisor.dtype):
         return dividend // divisor.where(divisor != 0)
@@ -93,6 +104,7 @@ def trivial_binary_right(op: Callable[..., dx.Series]) -> Any:
 
 class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[reportInvalidTypeArguments]
     _implementation: Implementation = Implementation.DASK
+    _broadcast_literal: Self | None = None
 
     # Methods which are simple Narwhals->Dask translations.
     # Keep this simple, resist the temptation to do anything complex or clever.
@@ -146,26 +158,45 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
         self._alias_output_names = alias_output_names
         self._version = version
 
-    def __call__(self, df: DaskLazyFrame) -> Sequence[dx.Series]:
-        return self._call(df)
-
     def __narwhals_namespace__(self) -> DaskNamespace:  # pragma: no cover
         from narwhals_dask.namespace import DaskNamespace
 
         return DaskNamespace(version=self._version)
 
-    def broadcast(self) -> Self:
-        def func(df: DaskLazyFrame) -> list[dx.Series]:
-            # result.loc[0][0] is a workaround for dask~<=2024.10.0/dask_expr~<=1.1.16
-            #   that raised a KeyError for result[0] during collection.
-            return [result.loc[0][0] for result in self(df)]
+    @staticmethod
+    def _native_first_value(native: dx.Series) -> dx.Series:
+        return native.loc[0][0]
 
-        return self.__class__(
-            func,
-            evaluate_output_names=self._evaluate_output_names,
-            alias_output_names=self._alias_output_names,
-            version=self._version,
-        )
+    def broadcast(self) -> Self:
+        # dask<=2024.10.0 raised KeyError for result[0] during collection.
+        expr = self._with_callable(self._native_first_value)
+        if self._opt_metadata is not None and self._metadata.is_literal:
+            expr._broadcast_literal = self
+        return expr
+
+    @staticmethod
+    def _expand_literal(native: dx.Series, target_index: dx.Index) -> dx.Series:
+        scalar = native.loc[0][0]
+        if is_dtype_pyarrow(native.dtype):
+            return target_index.map_partitions(
+                _broadcast_arrow_literal,
+                scalar,
+                native.dtype,
+                meta=native._meta.set_axis(target_index._meta),
+            )
+        return scalar
+
+    def __call__(
+        self, df: DaskLazyFrame, *, index: dx.Index | None = None
+    ) -> Sequence[dx.Series]:
+        """Preserve the dtype of an Arrow literal when expanding it into a column."""
+        if self._broadcast_literal is None:
+            return self._call(df)
+        target_index = df.native.index if index is None else index
+        return [
+            self._expand_literal(native, target_index)
+            for native in self._broadcast_literal(df)
+        ]
 
     @classmethod
     def from_column_names(
@@ -205,27 +236,40 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             version=context._version,
         )
 
+    def _evaluate_callable(
+        self,
+        df: DaskLazyFrame,
+        call: Callable[..., dx.Series],
+        expression_args: dict[str, Self],
+        *,
+        scalar_args: bool,
+    ) -> list[dx.Series]:
+        native_series_list = self(df)
+        other_native_series = {
+            key: df._evaluate_single_output_expr(value, as_scalar=scalar_args)
+            for key, value in expression_args.items()
+        }
+        return [
+            call(native_series, **other_native_series)
+            for native_series in native_series_list
+        ]
+
     def _with_callable(
         self,
         # First argument to `call` should be `dx.Series`
         call: Callable[..., dx.Series],
         /,
         expression_args: dict[str, Self] | None = None,
+        *,
+        scalar_args: bool = False,
     ) -> Self:
-        def func(df: DaskLazyFrame) -> list[dx.Series]:
-            native_results: list[dx.Series] = []
-            native_series_list = self._call(df)
-            other_native_series = {
-                key: df._evaluate_single_output_expr(value)
-                for key, value in (expression_args or {}).items()
-            }
-            for native_series in native_series_list:
-                result_native = call(native_series, **other_native_series)
-                native_results.append(result_native)
-            return native_results
-
         return self.__class__(
-            func,
+            partial(
+                self._evaluate_callable,
+                call=call,
+                expression_args=expression_args or {},
+                scalar_args=scalar_args,
+            ),
             evaluate_output_names=self._evaluate_output_names,
             alias_output_names=self._alias_output_names,
             version=self._version,
@@ -247,10 +291,52 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             version=self._version,
         )
 
+    def _evaluate_binary(
+        self,
+        df: DaskLazyFrame,
+        call: Callable[[dx.Series, Any], dx.Series],
+        other: Self,
+        *,
+        broadcast: bool,
+    ) -> list[dx.Series]:
+        # A grouped expression may have different partitions from the source frame.
+        # Expand a typed literal on the index of the row-valued operand.
+        right = (
+            df._evaluate_single_output_expr(other)
+            if other._broadcast_literal is None
+            else None
+        )
+        index = (
+            right.index
+            if self._broadcast_literal is not None and right is not None
+            else None
+        )
+        results: list[dx.Series] = []
+        for left in self(df, index=index):
+            rhs = (
+                right
+                if right is not None
+                else df._evaluate_single_output_expr(other, index=left.index)
+            )
+            operands = (
+                align_series_full_broadcast(df, left, rhs) if broadcast else (left, rhs)
+            )
+            results.append(call(*operands))
+        return results
+
     def _with_binary(
-        self, call: Callable[[dx.Series, Any], dx.Series], other: Any
+        self,
+        call: Callable[[dx.Series, Any], dx.Series],
+        other: Self,
+        *,
+        broadcast: bool = False,
     ) -> Self:
-        return self._with_callable(call, expression_args={"other": other})
+        return self.__class__(
+            partial(self._evaluate_binary, call=call, other=other, broadcast=broadcast),
+            evaluate_output_names=self._evaluate_output_names,
+            alias_output_names=self._alias_output_names,
+            version=self._version,
+        )
 
     def _binary_op(self, op_name: str, other: Any) -> Self:
         return self._with_binary(lambda expr, other: getattr(expr, op_name)(other), other)
@@ -262,33 +348,17 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             lambda expr, other: operator_func(other, expr), other
         ).alias("literal")
 
-    def _floordiv_call(
-        self, df: DaskLazyFrame, other: Any, *, reflected: bool
-    ) -> list[dx.Series]:
-        other_native = df._evaluate_single_output_expr(other)
-        results: list[dx.Series] = []
-        for series in self(df):
-            left, right = align_series_full_broadcast(df, series, other_native)
-            if reflected:
-                left, right = right, left
-            results.append(floordiv_null_on_zero(left, right))
-        return results
-
     def __floordiv__(self, other: Any) -> Self:
-        return self.__class__(
-            partial(self._floordiv_call, other=other, reflected=False),
-            evaluate_output_names=self._evaluate_output_names,
-            alias_output_names=self._alias_output_names,
-            version=self._version,
-        )
+        return self._with_binary(floordiv_null_on_zero, other, broadcast=True)
+
+    @staticmethod
+    def _native_rfloordiv(native: dx.Series, other: dx.Series) -> dx.Series:
+        return floordiv_null_on_zero(other, native)
 
     def __rfloordiv__(self, other: Any) -> Self:
-        return self.__class__(
-            partial(self._floordiv_call, other=other, reflected=True),
-            evaluate_output_names=self._evaluate_output_names,
-            alias_output_names=self._alias_output_names,
-            version=self._version,
-        ).alias("literal")
+        return self._with_binary(self._native_rfloordiv, other, broadcast=True).alias(
+            "literal"
+        )
 
     def median(self) -> Self:
         from narwhals.exceptions import InvalidOperationError
@@ -437,24 +507,37 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             version=self._version,
         )
 
+    @staticmethod
+    def _native_clip(native: dx.Series, lower_bound: Any, upper_bound: Any) -> dx.Series:
+        return native.clip(lower=lower_bound, upper=upper_bound)
+
     def clip(self, lower_bound: Self, upper_bound: Self) -> Self:
         return self._with_callable(
-            lambda expr, lower_bound, upper_bound: expr.clip(
-                lower=lower_bound, upper=upper_bound
-            ),
+            self._native_clip,
             expression_args={"lower_bound": lower_bound, "upper_bound": upper_bound},
+            scalar_args=True,
         )
+
+    @staticmethod
+    def _native_clip_lower(native: dx.Series, lower_bound: Any) -> dx.Series:
+        return native.clip(lower=lower_bound)
 
     def clip_lower(self, lower_bound: Self) -> Self:
         return self._with_callable(
-            lambda expr, lower_bound: expr.clip(lower=lower_bound),
+            self._native_clip_lower,
             expression_args={"lower_bound": lower_bound},
+            scalar_args=True,
         )
+
+    @staticmethod
+    def _native_clip_upper(native: dx.Series, upper_bound: Any) -> dx.Series:
+        return native.clip(upper=upper_bound)
 
     def clip_upper(self, upper_bound: Self) -> Self:
         return self._with_callable(
-            lambda expr, upper_bound: expr.clip(upper=upper_bound),
+            self._native_clip_upper,
             expression_args={"upper_bound": upper_bound},
+            scalar_args=True,
         )
 
     def n_unique(self) -> Self:
