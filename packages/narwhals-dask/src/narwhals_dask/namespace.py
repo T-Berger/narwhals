@@ -225,7 +225,6 @@ class DaskNamespace(CompliantNamespace[DaskLazyFrame, DaskExpr]):
 
         raise NotImplementedError
 
-    # narwhals-canary: delete this line to confirm you have read the full diff
     @staticmethod
     def _evaluate_mean_horizontal(
         df: DaskLazyFrame, exprs: tuple[DaskExpr, ...]
