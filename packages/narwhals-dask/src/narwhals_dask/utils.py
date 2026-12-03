@@ -60,15 +60,17 @@ def align_series_by_index(
         source._expr, *(s._expr for s in series.values())
     ):
         return frame
+    return frame.map_partitions(_check_unique_index, meta=frame._meta)
 
-    def check_index(part: pd.DataFrame) -> pd.DataFrame:
-        # After shuffling by index, duplicate labels are in the same partition.
-        if part.index.has_duplicates:
-            msg = "Cannot align expressions with duplicate index labels across Dask partitions"
-            raise ValueError(msg)
-        return part
 
-    return frame.map_partitions(check_index, meta=frame._meta)
+def _check_unique_index(part: pd.DataFrame) -> pd.DataFrame:
+    # After shuffling by index, duplicate labels are in the same partition.
+    if part.index.has_duplicates:
+        msg = (
+            "Cannot align expressions with duplicate index labels across Dask partitions"
+        )
+        raise ValueError(msg)
+    return part
 
 
 def add_row_index(frame: dd.DataFrame, name: str) -> dd.DataFrame:

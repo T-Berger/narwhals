@@ -226,23 +226,26 @@ class DaskNamespace(CompliantNamespace[DaskLazyFrame, DaskExpr]):
         raise NotImplementedError
 
     # narwhals-canary: delete this line to confirm you have read the full diff
-    def mean_horizontal(self, *exprs: DaskExpr) -> DaskExpr:
-        def func(df: DaskLazyFrame) -> list[dx.Series]:
-            series = align_series_full_broadcast(
-                df, *(s for _expr in exprs for s in _expr(df))
-            )
-            if not series:
-                msg = "mean_horizontal requires at least one input column"
-                raise ValueError(msg)
-            columns = align_series_by_index(
-                df,
-                scalar_only=all(expr._metadata.is_scalar_like for expr in exprs),
-                **{str(i): s for i, s in enumerate(series)},
-            )
-            return [columns.mean(axis=1)]
+    @staticmethod
+    def _evaluate_mean_horizontal(
+        df: DaskLazyFrame, exprs: tuple[DaskExpr, ...]
+    ) -> list[dx.Series]:
+        aligned = align_series_full_broadcast(
+            df, *(s for _expr in exprs for s in _expr(df))
+        )
+        if not aligned:
+            msg = "mean_horizontal requires at least one input column"
+            raise ValueError(msg)
+        columns = align_series_by_index(
+            df,
+            scalar_only=all(expr._metadata.is_scalar_like for expr in exprs),
+            **{str(i): s for i, s in enumerate(aligned)},
+        )
+        return [columns.mean(axis=1)]
 
+    def mean_horizontal(self, *exprs: DaskExpr) -> DaskExpr:
         return self._expr(
-            call=func,
+            call=partial(self._evaluate_mean_horizontal, exprs=exprs),
             evaluate_output_names=combine_evaluate_output_names(*exprs),
             alias_output_names=combine_alias_output_names(*exprs),
             version=self._version,
