@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 import dask.dataframe as dd
@@ -116,11 +117,15 @@ class DaskExprStringNamespace(ExprNamespace["DaskExpr"], StringNamespace["DaskEx
     def to_titlecase(self) -> DaskExpr:
         return self.compliant._with_callable(lambda expr: expr.str.title())
 
+    # narwhals-canary: delete this line to confirm you have read the full diff
+    @staticmethod
+    def _native_zfill(native: dx.Series, width: int) -> dx.Series:
+        return native.str.zfill(width)
+
     def zfill(self, width: int) -> DaskExpr:
-        # narwhals-canary: delete this line to confirm you have read the full diff
         if width == 0:
             return self.compliant
-        return self.compliant._with_callable(lambda expr: expr.str.zfill(width))
+        return self.compliant._with_callable(partial(self._native_zfill, width=width))
 
     def pad_start(self, length: int, fill_char: str) -> DaskExpr:
         return self.compliant._with_callable(
