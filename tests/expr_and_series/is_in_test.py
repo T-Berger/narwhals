@@ -146,20 +146,21 @@ def test_arrow_is_in_with_null(
     assert_equal_data(result, {"a": [True, None, False]})
 
 
-def test_dask_is_in_nullable_pandas_dtypes(request: pytest.FixtureRequest) -> None:
+@pytest.mark.parametrize(
+    ("values", "dtype"), [(["a", None, "b"], "string[pyarrow]"), ([1, None, 2], "Int64")]
+)
+def test_dask_is_in_nullable_pandas_dtypes(
+    values: list[Any], dtype: str, request: pytest.FixtureRequest
+) -> None:
     dd = pytest.importorskip("dask.dataframe")
     import pandas as pd
 
-    data = pd.DataFrame(
-        {
-            "s": pd.array(["a", None, "b"], dtype="string[pyarrow]"),
-            "i": pd.array([1, None, 2], dtype="Int64"),
-        }
-    )
+    data = pd.DataFrame({"a": pd.Series(values, dtype=dtype)})
     df = nw.from_native(dd.from_pandas(data, npartitions=2))
     xfail_if_builtin_dask(df, request)
-    result = df.select(nw.col("s").is_in(["a", None]), nw.col("i").is_in([1, None]))
-    assert_equal_data(result, {"s": [True, None, False], "i": [True, None, False]})
+    result = df.select(nw.col("a").is_in([values[0], None]))
+    assert result.collect_schema() == {"a": nw.Boolean}
+    assert_equal_data(result, {"a": [True, None, False]})
 
 
 def test_is_in_incompatible_dtype(
