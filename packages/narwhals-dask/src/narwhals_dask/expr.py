@@ -58,6 +58,15 @@ if TYPE_CHECKING:
     from narwhals_dask.namespace import DaskNamespace
 
 
+def floordiv_null_on_zero(dividend: dx.Series, divisor: dx.Series) -> dx.Series:
+    if is_dtype_pyarrow(divisor.dtype):
+        return dividend // divisor.where(divisor != 0)
+    # An Arrow dividend can also have a NumPy-backed scalar divisor.
+    is_nonzero = divisor != 0
+    safe_divisor = divisor.where(is_nonzero, divisor.dtype.type(1))
+    return (dividend // safe_divisor).where(is_nonzero, None)
+
+
 def simple_aggregation(attr: str) -> Any:
     # Translate an aggregation which differs from Dask in name only.
     return lambda self, **kwargs: self._with_callable(
@@ -253,37 +262,29 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
             lambda expr, other: operator_func(other, expr), other
         ).alias("literal")
 
+    def _floordiv_call(
+        self, df: DaskLazyFrame, other: Any, *, reflected: bool
+    ) -> list[dx.Series]:
+        other_native = df._evaluate_single_output_expr(other)
+        results: list[dx.Series] = []
+        for series in self(df):
+            left, right = align_series_full_broadcast(df, series, other_native)
+            if reflected:
+                left, right = right, left
+            results.append(floordiv_null_on_zero(left, right))
+        return results
+
     def __floordiv__(self, other: Any) -> Self:
-        def _floordiv(
-            df: DaskLazyFrame, series: dx.Series, other: dx.Series
-        ) -> dx.Series:
-            series, other = align_series_full_broadcast(df, series, other)
-            return (series.__floordiv__(other)).where(other != 0, None)
-
-        def func(df: DaskLazyFrame) -> list[dx.Series]:
-            other_series = df._evaluate_single_output_expr(other)
-            return [_floordiv(df, series, other_series) for series in self(df)]
-
         return self.__class__(
-            func,
+            partial(self._floordiv_call, other=other, reflected=False),
             evaluate_output_names=self._evaluate_output_names,
             alias_output_names=self._alias_output_names,
             version=self._version,
         )
 
     def __rfloordiv__(self, other: Any) -> Self:
-        def _rfloordiv(
-            df: DaskLazyFrame, series: dx.Series, other: dx.Series
-        ) -> dx.Series:
-            series, other = align_series_full_broadcast(df, series, other)
-            return (other.__floordiv__(series)).where(series != 0, None)
-
-        def func(df: DaskLazyFrame) -> list[dx.Series]:
-            other_native = df._evaluate_single_output_expr(other)
-            return [_rfloordiv(df, series, other_native) for series in self(df)]
-
         return self.__class__(
-            func,
+            partial(self._floordiv_call, other=other, reflected=True),
             evaluate_output_names=self._evaluate_output_names,
             alias_output_names=self._alias_output_names,
             version=self._version,
