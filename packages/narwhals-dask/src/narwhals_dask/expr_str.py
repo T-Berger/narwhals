@@ -117,7 +117,6 @@ class DaskExprStringNamespace(ExprNamespace["DaskExpr"], StringNamespace["DaskEx
     def to_titlecase(self) -> DaskExpr:
         return self.compliant._with_callable(lambda expr: expr.str.title())
 
-    # narwhals-canary: delete this line to confirm you have read the full diff
     @staticmethod
     def _native_zfill(native: dx.Series, width: int) -> dx.Series:
         return native.str.zfill(width)
