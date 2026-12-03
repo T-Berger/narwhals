@@ -209,6 +209,7 @@ def test_floordiv_dask_arrow_divisor(
 ) -> None:
     df = nw.from_native(dask_pyarrow_constructor({"a": [5, 8, 3], "b": divisor}))
     if 0 in divisor:
+        # Only a zero divisor raises on the built-in backend; nulls already propagate.
         xfail_if_builtin_dask(df, request)
 
     result = df.select(forward=nw.col("a") // nw.col("b"), reverse=7 // nw.col("b"))
