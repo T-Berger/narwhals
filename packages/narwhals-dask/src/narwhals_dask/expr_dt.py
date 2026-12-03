@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-# narwhals-canary: delete this line to confirm you have read the full diff
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
