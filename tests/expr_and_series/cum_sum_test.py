@@ -243,6 +243,18 @@ def test_cum_sum_does_not_overflow(
     assert_equal_data(result.select("a"), {"a": expected})
 
 
+@pytest.mark.parametrize(
+    ("dtype", "value"), [(nw.Int8, 100), (nw.UInt16, 60_000), (nw.Int32, 2**31 - 1)]
+)
+def test_arrow_cast_cum_sum_does_not_overflow(
+    arrow_constructor: Constructor, dtype: type[nw.dtypes.IntegerType], value: int
+) -> None:
+    df = nw.from_native(arrow_constructor({"a": [value] * 3, "i": [0, 1, 2]}))
+    expr = nw.col("a").cast(dtype).cum_sum().over(order_by="i")
+    result = df.select(expr, "i").sort("i")
+    assert_equal_data(result.select("a"), {"a": [value, 2 * value, 3 * value]})
+
+
 def test_shift_cum_sum(constructor_eager: ConstructorEager) -> None:
     if "polars" in str(constructor_eager) and POLARS_VERSION < PkgVersion("1.10"):
         pytest.skip()
