@@ -47,10 +47,13 @@ def test_mean_horizontal_of_scalars(
 
 
 @pytest.mark.parametrize("expr", [ncs.boolean(), ncs.boolean().sum()])
-def test_dask_mean_horizontal_empty_selector(expr: nw.Expr) -> None:
+def test_dask_mean_horizontal_empty_selector(
+    expr: nw.Expr, request: pytest.FixtureRequest
+) -> None:
     df = nw.from_native(dask_pyarrow_constructor({"a": [1, 2]}))
+    xfail_if_builtin_dask(df, request)
     with pytest.raises(
-        (TypeError, ValueError), match=r"empty iterable|at least one input column"
+        ValueError, match="mean_horizontal requires at least one input column"
     ):
         df.select(nw.mean_horizontal(expr)).collect()
 
@@ -58,13 +61,13 @@ def test_dask_mean_horizontal_empty_selector(expr: nw.Expr) -> None:
 def test_arrow_horizontal_mean_nulls(
     arrow_constructor: Constructor, request: pytest.FixtureRequest
 ) -> None:
-    df = nw.from_native(arrow_constructor({"a": [None, 3], "b": [None, 7]}))
+    df = nw.from_native(arrow_constructor({"a": [None, 3, 4], "b": [None, 7, None]}))
     if PANDAS_VERSION < PkgVersion("3"):
         xfail_if_builtin_dask(df, request)
     mean = nw.mean_horizontal("a", "b")
     assert_equal_data(
         df.select(mean=mean, null=mean.is_null()),
-        {"mean": [None, 5.0], "null": [True, False]},
+        {"mean": [None, 5.0, 4.0], "null": [True, False, False]},
     )
 
 
@@ -82,6 +85,8 @@ def test_dask_horizontal_mean_with_typed_literal() -> None:
     pytest.importorskip("pyarrow")
     import pandas as pd
 
+    # Duplicate labels are fine here: every input shares the frame's index, so
+    # nothing is aligned.
     frame = pd.DataFrame(
         {"a": pd.array([1, 2, 3], dtype="int64[pyarrow]")},
         index=pd.Index([9, 4, 9], name="idx"),
@@ -111,6 +116,22 @@ def test_dask_grouped_mean_with_typed_literal_and_named_index(
     assert_equal_data(
         df.select("a", mean=mean).sort("a"), {"a": [1, 2, 3, 4], "mean": [3, 4, 3, 4]}
     )
+
+
+def test_dask_grouped_mean_with_duplicate_index(request: pytest.FixtureRequest) -> None:
+    dd = pytest.importorskip("dask.dataframe")
+    pytest.importorskip("pyarrow")
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {"a": pd.array([1, 2, 3, 4], dtype="int64[pyarrow]"), "g": ["x", "y"] * 2},
+        index=[3, 1, 3, 0],
+    )
+    df = nw.from_native(dd.from_pandas(frame, npartitions=2, sort=False))
+    xfail_if_builtin_dask(df, request)
+    mean = nw.mean_horizontal("a", nw.col("a").sum().over("g"))
+    with pytest.raises(ValueError, match="duplicate index labels across Dask partitions"):
+        df.select(mean).collect()
 
 
 def test_meanh_all(constructor: Constructor) -> None:
