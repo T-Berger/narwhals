@@ -554,16 +554,17 @@ class DaskExpr(CompliantExpr["DaskLazyFrame", "dx.Series"]):  # pyright: ignore[
 
         return self._with_callable(func)
 
-    def is_in(self, other: Any) -> Self:
-        # narwhals-canary: delete this line to confirm you have read the full diff
-        def func(expr: dx.Series) -> dx.Series:
-            result = expr.isin(other)
-            if getattr(expr.dtype, "na_value", None) is pd.NA:
-                dtype = "bool[pyarrow]" if is_arrow_backed(expr.dtype) else "boolean"
-                return result.astype(dtype).mask(expr.isna())
-            return result
+    # narwhals-canary: delete this line to confirm you have read the full diff
+    @staticmethod
+    def _native_is_in(native: dx.Series, other: Any) -> dx.Series:
+        result = native.isin(other)
+        if getattr(native.dtype, "na_value", None) is pd.NA:
+            dtype = "bool[pyarrow]" if is_arrow_backed(native.dtype) else "boolean"
+            return result.astype(dtype).mask(native.isna())
+        return result
 
-        return self._with_callable(func)
+    def is_in(self, other: Any) -> Self:
+        return self._with_callable(partial(self._native_is_in, other=other))
 
     def null_count(self) -> Self:
         return self._with_callable(lambda expr: expr.isna().sum().to_series())
