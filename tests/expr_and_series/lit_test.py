@@ -7,6 +7,7 @@ import pytest
 from packaging.version import Version as PkgVersion
 
 import narwhals as nw
+from narwhals.exceptions import UnsupportedDTypeError
 from tests.utils import (
     CUDF_VERSION,
     DASK_VERSION,
@@ -128,6 +129,21 @@ def test_date_lit(constructor: Constructor, request: pytest.FixtureRequest) -> N
         assert result == {"a": nw.Int64, "literal": nw.Datetime}
     else:
         assert result == {"a": nw.Int64, "literal": nw.Date}
+
+
+@pytest.mark.parametrize("value", [2**63, 2**64 - 1])
+def test_uint64_lit_beyond_int64(
+    constructor: Constructor, value: int, request: pytest.FixtureRequest
+) -> None:
+    if any(x in str(constructor) for x in ("pyspark", "sqlframe")):
+        reason = "Spark has no unsigned integer types"
+        request.applymarker(
+            pytest.mark.xfail(reason=reason, raises=UnsupportedDTypeError)
+        )
+    df = nw.from_native(constructor({"a": [1, 2]}))
+    result = df.with_columns(nw.lit(value, nw.UInt64))
+    assert result.collect_schema() == {"a": nw.Int64, "literal": nw.UInt64}
+    assert_equal_data(result, {"a": [1, 2], "literal": [value, value]})
 
 
 def test_null_list_lit(constructor: Constructor, request: pytest.FixtureRequest) -> None:

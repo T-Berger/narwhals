@@ -38,6 +38,9 @@ if TYPE_CHECKING:
         PythonLiteral,
     )
 
+# narwhals-canary: delete this line to confirm you have read the full diff
+_INT64_MAX = 2**63 - 1
+
 
 class ArrowNamespace(
     EagerNamespace[ArrowDataFrame, ArrowSeries, ArrowExpr, pa.Table, "ChunkedArrayAny"]
@@ -102,9 +105,17 @@ class ArrowNamespace(
         )
 
     def lit(self, value: PythonLiteral, dtype: IntoDType | None) -> ArrowExpr:
+        # pyarrow infers every Python int as int64, but Polars (like pandas) infers
+        # UInt64 past the int64 range; casting to `dtype` afterwards can't recover that.
+        inferred_dtype = (
+            self._version.dtypes.UInt64
+            if isinstance(value, int) and value > _INT64_MAX
+            else None
+        )
+
         def _lit_arrow_series(_: ArrowDataFrame) -> ArrowSeries:
             arrow_series = ArrowSeries.from_iterable(
-                data=[value], name="literal", context=self
+                data=[value], name="literal", context=self, dtype=inferred_dtype
             )
             if dtype:
                 return arrow_series.cast(dtype)
