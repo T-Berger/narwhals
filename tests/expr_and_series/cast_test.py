@@ -105,13 +105,10 @@ def test_dask_mixed_cast_backends(request: pytest.FixtureRequest) -> None:
         {
             "numpy": pd.array([1, 2, 3], dtype="int16"),
             "arrow": pd.array([1, 2, 3], dtype="int16[pyarrow]"),
-            "literal": pd.array([2**64 - 1] * 3, dtype="uint64[pyarrow]"),
         },
         index=native.index,
     )
-    result = df.with_columns(literal=nw.lit(2**64 - 1, nw.UInt64)).cast(
-        {"numpy": nw.Int16, "arrow": nw.Int16}
-    )
+    result = df.cast({"numpy": nw.Int16, "arrow": nw.Int16})
     pd.testing.assert_frame_equal(result.to_native().compute(), expected)
 
 

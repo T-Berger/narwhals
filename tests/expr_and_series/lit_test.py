@@ -7,6 +7,7 @@ import pytest
 from packaging.version import Version as PkgVersion
 
 import narwhals as nw
+from tests.conftest import dask_pyarrow_constructor
 from tests.utils import (
     CUDF_VERSION,
     DASK_VERSION,
@@ -83,7 +84,31 @@ def test_arrow_typed_literal_with_reduction(arrow_constructor: Constructor) -> N
     total = nw.col("a").sum()
     literal = nw.lit(2, nw.Int64)
     result = df.select(total=total, literal=literal, combined=total + literal)
+    assert result.select("total", "literal").collect_schema() == {
+        "total": nw.Int64,
+        "literal": nw.Int64,
+    }
     assert_equal_data(result, {"total": [6], "literal": [2], "combined": [8]})
+
+
+def test_arrow_typed_literal_plus_reduction_schema(
+    arrow_constructor: Constructor, request: pytest.FixtureRequest
+) -> None:
+    df = nw.from_native(arrow_constructor({"a": [1, 2, 3]}))
+    if type(df._compliant_frame).__module__.startswith("narwhals_dask"):
+        # Dask gives `sum().to_series()` a one-row meta and rebuilds it without the
+        # Arrow dtype, so the lazy schema says String for an Int64 result.
+        request.applymarker(pytest.mark.xfail)
+    result = df.select(combined=nw.col("a").sum() + nw.lit(2, nw.Int64))
+    assert result.collect_schema() == {"combined": nw.Int64}
+
+
+def test_dask_arrow_uint64_max_literal() -> None:
+    df = nw.from_native(dask_pyarrow_constructor({"a": [1, 2, 3]}))
+    result = df.with_columns(literal=nw.lit(2**64 - 1, nw.UInt64))
+    assert result.collect_schema()["literal"] == nw.UInt64
+    # A round trip through float64 would turn 2**64 - 1 into 2**64.
+    assert_equal_data(result.select("literal"), {"literal": [2**64 - 1] * 3})
 
 
 def test_lit_error(constructor: Constructor) -> None:

@@ -107,10 +107,12 @@ class DaskNamespace(CompliantNamespace[DaskLazyFrame, DaskExpr]):
             # Dask auto-infers this as object type, which causes issues down the line.
             # This shows up in TPC-H q8.
             native_dtype = "date32[pyarrow]"
-        native_pd_series = pd.Series(data, dtype=native_dtype, name="literal")
+        native_pd_series = pd.Series(data, dtype=native_dtype, name="literal", index=[0])
         dask_series = dd.from_pandas(native_pd_series, npartitions=1)
         if use_pyarrow:
-            # Match the unknown divisions of one-row reductions in select.
+            # A Dask scalar would drop the Arrow dtype, so mimic a one-row reduction.
+            # Its int64 index matters: Dask samples a RangeIndex differently, and the
+            # misaligned samples would turn the meta of an int64 reduction into float64.
             return [dask_series.clear_divisions()]
         return [dask_series[0].to_series()]
 
